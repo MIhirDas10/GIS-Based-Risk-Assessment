@@ -2,6 +2,12 @@
 
 *Following the [Model Cards for Model Reporting](https://arxiv.org/abs/1810.03993) template.*
 
+## Research audit note — 2026-10-01
+
+The model and metrics below describe the existing engineering prototype. They do not establish prospective or leakage-free 1–4-week forecast skill. Code inspection found all-history target information in `hotspot_rank`, target-week neighbor counts, potentially non-calendar SQL lags after the case join, and winning-model selection using test RMSE. The future-serving routine shifts a contemporaneous regressor and persists weather rather than evaluating explicit forecast-horizon targets. Feature-noise intervals have not been calibrated against held-out forecast errors.
+
+These findings are documented, not fixed in this report update. A fresh research evaluation must use issue-date-available inputs, training-only transformations, validation-based selection, explicit horizon labels and an independent test period. The proposed occupancy model is not trained or registered yet. See [`RESEARCH_PLAN.md`](RESEARCH_PLAN.md).
+
 ## Model Details
 
 - **Name:** `dengue_risk_model` (MLflow registry)
@@ -34,8 +40,8 @@
 ### Temporal
 - Training data: 2019–2021 (3 years)
 - Validation: 2022 (1 year)
-- Test: 2023 (1 year, never touched during training/tuning)
-- **No random shuffling** — temporal split protects against leakage
+- Test: 2023 (used for winning-model selection/registration, so not a fully untouched final evaluation)
+- **No random shuffling**, but the temporal split does not protect against the feature/selection concerns above
 
 ## Metrics
 
@@ -52,8 +58,8 @@ The Production model improves on the seasonal-naive baseline by **16.3%** RMSE. 
 
 ### Caveats on these numbers
 - R² of 0.286 is modest — the model captures roughly 29% of test-set variance. Real-world dengue is driven by many unobserved factors (mosquito-control campaigns, serotype shifts, household behaviour).
-- High MAE relative to RMSE (480 vs 1129) indicates the model handles typical weeks well but mispredicts extreme outbreak peaks.
-- Outbreak F1 of 0.63 is acceptable for triage but means roughly 1 in 3 outbreak weeks will be missed or false-alarmed.
+- RMSE exceeding MAE is consistent with some large errors; district/phase-specific analysis is needed to establish performance during typical weeks or outbreak peaks.
+- Outbreak F1 of 0.63 does not identify the missed-event or false-alarm fraction. Report precision, recall and counts separately; suitability for triage has not been demonstrated.
 
 ## Training Data
 
@@ -100,17 +106,17 @@ The model performs best on Dhaka (largest training signal), worst on Sylhet (sma
 
 ### Privacy
 - Disease data is aggregated to district-week. No PII.
-- All input data is publicly licensed.
+- Sources are publicly accessible; redistribution rights for each component have not been established by this research audit.
 
 ### Recommendations for safe use
 1. **Pair model output with reporting-volume context.** A "Low" tier for a district with zero historical cases means "we don't know", not "safe".
 2. **Re-evaluate quarterly.** Climate, mosquito vectors, and reporting infrastructure all drift.
-3. **Treat outbreak F1 of 0.63 as triage-grade.** Use as a screening signal, not as ground truth for declaring outbreaks.
+3. **Validate triage usefulness separately.** F1 of 0.63 alone does not establish operational safety, alert utility, or acceptable missed-event rates.
 
 ## Caveats & Recommendations
 
 - The model has only ever seen one severe-outbreak year (2023) in its test set. Performance on a 2024+ outbreak cannot be assured.
-- The bootstrap confidence intervals (5% feature noise injection) are an approximation, not a true posterior. Wide intervals on `Critical` districts deserve human review.
+- The intervals from 5% feature-noise injection are sensitivity ranges, not calibrated prediction intervals or a true posterior. Wide intervals on `Critical` districts deserve human review.
 - Population data is fixed at 2020. By 2026+ this is a 6-year lag — population growth in fast-urbanizing districts (Dhaka, Gazipur) is not captured.
 - Recommend retraining quarterly via `airflow dags trigger build_feature_mart` followed by a manual `train.py` run, then comparing the new RMSE to the current Production model before promotion.
 

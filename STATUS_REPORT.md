@@ -1,6 +1,18 @@
 # Dengue Risk Prediction — Status Report
 
-*Project: `H:\dengue-risk-bd` · Last updated: 2026-05-26*
+*Project: `H:\dengue-risk-bd` · Last updated: 2026-10-01; engineering narrative below records 2026-05-26*
+
+---
+
+## Research assessment update — 2026-10-01
+
+**Engineering prototype, not yet publication-ready.** The current research direction is a probabilistic reported-inpatient-census benchmark with a reporting-gap extension. Broad “first/nobody does this” claims have been withdrawn after checking related occupancy, hospitalization and aggregate mortality work. See [`RESEARCH_PLAN.md`](RESEARCH_PLAN.md) and [`PROJECT_CONTEXT.md` §9](PROJECT_CONTEXT.md#9-research-positioning--literature-findings) for alternatives, primary sources, experiments and publication gates.
+
+The new DGHS parser recovers 47,125 records from 725 sheets. Re-running its dry run returned **NEEDS REVIEW (exit 1)**: 23 national discharge mismatches, two blank/subtotal-zero exceptions and an unresolved 343-count 2024 Dhaka reference difference. Additional checks found null/negative census values and 93 same-snapshot stock-identity inconsistencies. Preserve provenance and review the data before fitting. The current parser extracts eight metrics, not daily death splits.
+
+Code inspection found all-history target rankings, target-week neighbor inputs, calendar-gap risks in SQL lags, and test-RMSE-based winner selection. Existing R²/F1 scores are prototype evidence; the current future output and feature-noise intervals are not a validated multi-horizon probabilistic forecast. This update documents findings and a plan; it does not claim those code paths were fixed or new forecast experiments completed.
+
+**Next:** audit/export and freeze the protocol; compare direct occupancy with persistence, time-series and train-only admission-survival baselines; then run independent-year and reporting-gap evaluations. Dashboard expansion and auto-retraining follow research validation. The build narrative below is historical, including its test/CI/container state; these checks were not rerun for this documentation assessment.
 
 ---
 

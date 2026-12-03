@@ -2,7 +2,7 @@
 
 > **Master context document.** Everything needed to understand where this project is, how it got here, what the data actually contains, what's been decided and why, and where it's going. Read this first.
 
-**Repo:** `H:\dengue-risk-bd` · **Branch:** `develop` · **Last updated:** 2026-09-30
+**Repo:** `H:\dengue-risk-bd` · **Branch:** `develop` · **Last updated:** 2026-10-01
 
 ---
 
@@ -12,7 +12,7 @@
 2. [Current state at a glance](#2-current-state-at-a-glance)
 3. [System architecture](#3-system-architecture)
 4. [Data assets — full inventory](#4-data-assets--full-inventory)
-5. [The new dataset (critical — mostly unexploited)](#5-the-new-dataset--critical--mostly-unexploited)
+5. [The new dataset (critical — parsed, quality review needed)](#5-the-new-dataset--critical--parsed-not-yet-loaded)
 6. [Model state](#6-model-state)
 7. [What's done / not done](#7-whats-done--not-done)
 8. [Bugs found and fixed (16)](#8-bugs-found-and-fixed-16)
@@ -22,6 +22,7 @@
 12. [Known issues, gotchas, ops notes](#12-known-issues-gotchas-ops-notes)
 13. [Command reference](#13-command-reference)
 14. [Next steps](#14-next-steps)
+14a. [Getting 2026 data](#14a-getting-2026-data-verified-2026-10-01)
 15. [Related documents](#15-related-documents)
 
 ---
@@ -32,7 +33,7 @@ District-level dengue outbreak forecasting for Bangladesh. Ingests climate reana
 
 **Originally scoped** as a 12-day portfolio project. **Now being repositioned** as a thesis/publication-grade research project plus a potentially sustainable product (see §9 and §10).
 
-**The core value proposition:** turn free satellite weather data into 2–4 weeks of lead time for public-health decisions (vector control deployment, hospital surge planning, supply stockpiling).
+**The research direction:** test probabilistic 7–28-day forecasts of reported dengue inpatient census using occupancy, admissions/exits, and reporting-quality information. Lead time and planning value must be demonstrated; see §9 and [`RESEARCH_PLAN.md`](RESEARCH_PLAN.md).
 
 ---
 
@@ -47,10 +48,11 @@ District-level dengue outbreak forecasting for Bangladesh. Ingests climate reana
 | Model | XGBoost v1 in MLflow **Production** |
 | Model quality | ⚠️ R² 0.286, Outbreak F1 0.634 — demo-grade, not decision-grade |
 | Dashboard | ✅ Live, shows current-week (2026-W09) predictions for all 64 districts |
-| Git | ❌ **Nothing committed** — all work is uncommitted in working tree |
-| CI | ❌ Broken (see §12) |
+| Git | ✅ All work committed; `develop` merged to `main` via PR #2 |
+| CI | ✅ Fixed — Python 3.11, real dependencies, lint/test split |
 | Day 10 (monitoring) | ❌ Not started |
-| New DGHS data | ⚠️ In repo, **~8% extracted** — the biggest untapped asset |
+| New DGHS data | 🟡 **47,125 records parsed; quality review needed.** Loader and synthetic-fixture tests not written — see §5.8 |
+| Research claim | ⚠️ **Research proposal, not publication-ready.** Broad priority claims withdrawn; occupancy + reporting-gap evaluation is the recommended candidate contribution (§9). |
 
 ---
 
@@ -123,7 +125,9 @@ src/
 │   ├── ingest_boundaries.py    # bgd_admin2.shp → geo.districts
 │   ├── ingest_disease.py       # dengue_cases.csv → disease.dengue_cases
 │   ├── ingest_population.py    # WorldPop 1km → geo.district_population
-│   └── ingest_era5.py          # Copernicus → weather.era5_district_weekly
+│   ├── ingest_era5.py          # Copernicus → weather.era5_district_weekly
+│   ├── dghs_districts.py       # Bangla → English district alias map (§5.8)
+│   └── parse_dghs.py           # DGHS day-sheets → district-day records (§5.8)
 ├── features/build_features.py  # 7-step CTE → mart + forecast_mart
 ├── models/
 │   ├── train.py                # 4 models → MLflow → auto-promote
@@ -134,7 +138,8 @@ airflow/dags/                   # 5 DAGs (ingest ×4, build_features ×1)
 dashboard/app.py                # Streamlit, 571 lines, user-redesigned
 tests/                          # 118 tests across 8 files
 scripts/                        # Utility scripts (screenshots, smoke tests, seeding)
-new dataset/                    # NEW DGHS data — see §5
+├── dghs_dry_run.py             # DGHS extraction validation checkpoint (§5.8)
+new dataset/                    # NEW DGHS data — see §5. GITIGNORED, no second copy
 ```
 
 ---
@@ -167,7 +172,7 @@ This is why `features.forecast_mart` was created (weather-only join, last-year s
 
 ---
 
-## 5. The new dataset — CRITICAL — mostly unexploited
+## 5. The new dataset — CRITICAL — parsed, not yet loaded
 
 Location: `new dataset/`
 
@@ -192,7 +197,7 @@ new dataset/
 
 ### 5.2 ⭐ The big finding: the raw DGHS files contain 64 districts daily
 
-`3. Daily Dengue Bangladesh 20XX.xlsx` has **one sheet per day** (360 for 2024, 365 for 2025), each ~137 rows × 21 cols, covering **all 64 districts**.
+`3. Daily Dengue Bangladesh 20XX.xlsx` has **one sheet per day** (360 for 2024, 365 for 2025), each ~137 rows × 19–21 cols, covering **all 64 districts plus Dhaka City**.
 
 **Per district, per day, the sheets contain:**
 
@@ -200,15 +205,31 @@ new dataset/
 |---|---|---|
 | 5 | সরকারী | New admissions — **government** hospitals (24h) |
 | 6 | বেসরকারী | New admissions — **private** hospitals (24h) |
-| 7 | মোট | Total new admissions (24h) ← *only this is currently extracted* |
-| 8 | সর্বমোট ভর্তি | Cumulative admissions YTD |
-| 9 | **মৃত্যু** | **Deaths** (cumulative) |
-| 10 | ছাড়পত্র প্রাপ্ত | Discharged |
-| 11 | **বর্তমানে ভর্তি** | **Currently hospitalized** (live occupancy) |
+| 7 | মোট | Total new admissions (24h) ← *only this was extracted before 2026-10-01* |
+| 8 | সর্বমোট / সর্বমোট ভর্তি | Cumulative admissions YTD |
+| 9 | **মৃত্যু** | **Deaths** (cumulative YTD) |
+| 10 | ছাড়পত্র প্রাপ্ত রোগী | Discharged (cumulative YTD) |
+| 11 | **বর্তমানে ভর্তি রোগী** | **Currently hospitalized** (live occupancy) |
+| 12 | ২৪ ঘন্টায় ছাড়পত্র প্রাপ্ত | Discharged in last 24h |
+| 18–20 | *(Bijoy-encoded headers)* | Deaths in last 24h — gov / private / total. **21-col sheets only** |
 
-**Scale:** ~725 day-sheets × 64 districts ≈ **46,000 district-day records × 7 metrics**.
+**Scale (measured, not estimated):** 725 day-sheets × 65 entities = **47,125 district-day records × up to 10 metrics**.
 
-**Current extraction:** `data_arranger.py` pulls only 5 division totals + Dhaka city, total column only. **Roughly 8% of available information.**
+**Superseded extraction:** `data_arranger.py` pulls only 5 division totals + Dhaka city, total column only — roughly 8%. Replaced by `src/ingestion/parse_dghs.py` (§5.8).
+
+### 5.2a ⚠️ Four layout traps — each one is silent data loss
+
+Confirmed by scanning all 725 sheets on 2026-10-01. The docs previously described the sheets as one row per district; they are not.
+
+**1. Rows are facility-level, not district-level.** A district gets one "district general" row plus one row per named medical college hospital (Faridpur, Gazipur, Tangail and others have two). 83 facility rows resolve to 65 entities. Summing every row double-counts; reading one row per district drops the hospitals. **Aggregate facility rows by district.**
+
+**2. District subtotal rows exist on only 434 of 725 sheets (60%).** `<district> জেলার মোটঃ` rows are absent from most of 2024. They cannot be the source of truth — use them as a cross-check only.
+
+**3. Column count changes mid-corpus.** 296 sheets have 19 columns, 429 have 21; the three extra are the 24h death splits, added partway through 2024. Header text also drifts (`সর্বমোট` vs `সর্বমোট ভর্তি`). **Resolve columns by normalised header match per sheet, never by fixed index.**
+
+**4. District spelling drifts between years.** Munshiganj is `মুন্সিগিঞ্জ` in 2024 (399 sheets) and `মুন্সিগঞ্জ` in 2025 (326 sheets). Unhandled, that is a phantom 65th district and a year of lost rows. The scan found exactly 65 distinct district strings for 64 districts — this is the only variant, and `src/ingestion/dghs_districts.py` maps all 65 explicitly, raising on anything unknown.
+
+**Also:** `ঢাকা মহানগর` (Dhaka City) leads every sheet as its own row and is **not** an admin-2 district — the Dhaka district row below it is explicitly `(ঢাকা মহানগর ব্যাতিত)`, excluding the city. It has no shapefile geometry and is stored as a separate entity. Every sheet also carries `বিভাগের সর্বমোট` / `বিভাগের মোট` (division) and `সারাদেশের সর্বমোট` (national) aggregate rows that must be excluded from district parsing.
 
 ### 5.3 Why this matters enormously
 
@@ -216,8 +237,8 @@ new dataset/
 2. **Daily instead of weekly** — ~7× more training rows
 3. **2024–2025 ground truth** — closes the gap that caps training at 2023
 4. **Deaths + occupancy** — enables *burden* forecasting, not just case counts
-5. **Gov/private split** — a rare variable; see Niche 2 in §9
-6. **Each sheet is a dated snapshot** → **the revision history can be reconstructed**. See Niche 1 in §9. This may be the single most valuable property of the dataset.
+5. **Gov/private split** — permits testing incremental predictive information; positive reported private admissions occur in only 4.4% of non-null records, and coverage needs auditing (§9).
+6. **Dated reports with annotations** — useful provenance, but not an event-date × publication-date revision corpus. The available admission reconciliation found no discrepancies; this does not establish that revisions never occur (§5.9).
 
 ### 5.4 The arranged files (`all_csv/`)
 
@@ -251,6 +272,8 @@ Regional files have 8 missing days each. Sylhet has a typo column: `DengeuCases`
 
 Totals align with published figures, so the extraction logic is trustworthy.
 
+> **These figures are the external anchor for the new extractor** (§5.8). Independently re-deriving them from the *national* workbook gives **2025: 31,654 — exact**, and **2024: 40,422 (−343)**. The 2024 shortfall is the six missing days of 2024-07-18 → 07-23, not an extraction error: sum-of-daily equals year-end cumulative exactly in both years.
+
 ### 5.6 Pollution data — limited use
 
 The Dhaka workbook has `SolarRad, SO2, NO2, CO, O3, PM2.5, PM10, HI` but **only for 2016-01-01 → 2018-07-31 (943 days)**.
@@ -278,6 +301,66 @@ This does **not overlap** the current 2019+ training window. To use pollution fe
 
 ---
 
+### 5.8 ✅ The extractor (built 2026-10-01)
+
+| File | Role |
+|---|---|
+| `src/ingestion/dghs_districts.py` | Bangla → `geo.districts.district_name` alias map, 65 strings → 64 districts. Raises `UnknownDistrictError` on anything unmapped. |
+| `src/ingestion/parse_dghs.py` | Pure parser — no DB, no network. Header-resolved columns, facility-row aggregation, row classification. Unit-testable without the workbooks or Docker. |
+| `scripts/dghs_dry_run.py` | Validation checkpoint. Parses all 725 sheets, reconciles four ways, writes nothing. |
+
+The alias map is **exactly closed in both directions**: every one of the 65 district strings occurring in the workbooks maps to one of the 64 shapefile names, with no unmapped strings and no unused entries.
+
+```bash
+python scripts/dghs_dry_run.py --out report.json   # full run, ~2 min
+python scripts/dghs_dry_run.py --limit 30          # quick pass
+```
+
+**Dry-run result over all 725 sheets:**
+
+| Check | Result |
+|---|---|
+| Records parsed | **47,125** (725 × 65), **0 parse errors** |
+| Coverage gaps | **0** — every entity present on every sheet |
+| District subtotals | 62,496 checks, **0 mismatches** |
+| National totals | 5,800 checks, 23 mismatches — **all in discharge columns**, all within 2024-10-25 → 11-05 |
+| Dhaka City 2025 vs §5.5 | **31,654 — exact** |
+| Dhaka City 2024 vs §5.5 | 40,422 vs 40,765 (−343) |
+
+**The 2024 −343 remains unresolved against the stated reference.** Six dates are absent, **2024-07-18 → 07-23**, and 2025 has no calendar gaps. This establishes archive incompleteness, but neither the shutdown explanation nor attribution of the entire discrepancy to those dates was independently verified. The year-end cumulative total also differs; internal arithmetic agreement is not independent epidemiological validation.
+
+**Fresh research audit (2026-10-01):** the dry run returned **NEEDS REVIEW (exit 1)**. Additional checks found 3 null and 1 negative occupancy records; 370 negative cumulative-discharge and 261 negative daily-discharge records; 93 violations of `occupancy = cumulative admissions − cumulative discharges − cumulative deaths` among 47,122 complete records. Preserve raw values and investigate correction/carry-over definitions before cleaning. The parser currently extracts **eight metrics**, not the 24h death columns described in §5.2. See [`RESEARCH_PLAN.md` §4](RESEARCH_PLAN.md#4-fresh-data-and-implementation-audit) for the full audit and implications.
+
+**Still to build:** the Postgres schema and loader, and unit tests against a small synthetic fixture (the real workbooks are gitignored, so CI cannot read them).
+
+### 5.9 ⚠️ The revision finding — original revision claim unsupported
+
+The dry run tested the original revision-corpus premise by differencing each entity's cumulative admissions across successive available snapshots and comparing to the 24-hour figure reported on the same sheet.
+
+**Result: zero detected discrepancies across the available report sequence.** The script compares successive available cumulative totals with the current report's 24-hour figure; it does not enforce consecutive calendar dates. This establishes an arithmetic property of these workbooks, not that DGHS never revises admissions.
+
+Late-arriving cases could be absorbed into reporting-day totals, but this cannot be identified from these aggregate fields. Event/admission dates and multiple publication versions would be needed to estimate that process. One sheet per day does not provide a revision triangle for historical event dates.
+
+**What does survive, and is real:**
+
+| Evidence | Count |
+|---|---|
+| Non-monotonic `discharged_cumulative` (a YTD total that fell) | 58 |
+| Non-monotonic `deaths_cumulative` | 1 |
+| Free-text annotation rows (including non-reporting and a split note) | 6 |
+
+The annotations are the strongest material, because the source states the correction in writing rather than leaving it to be inferred:
+
+- **2024-10-11** — *"Rajshahi division did not provide today's dengue data. The above report is provided without Rajshahi division's data."* → a **documented missingness event**
+- **2024-11-14** — *"7 previous deaths from Mymensingh, Rajshahi and Barisal divisions have been updated into the main report."*
+- **2024-11-15** — *"12 previous deaths from Dhaka division updated into the main report."*
+- **2025-06-13** — 4 deaths in Barguna dated `12/06/2026` (a DGHS typo for 2025) plus 1 at Dhaka Medical, added to that day's report
+- **2025-09-21** — *"3 deaths dated 20/09/2025 have been added to today's report."*
+
+**Net:** the archive contains 59 falling cumulative **transitions**, not 59 independent series, and written reporting/correction notes. These are useful quality evidence; they do not establish a full vintage corpus or guarantee a standalone paper (§9).
+
+---
+
 ## 6. Model state
 
 ### Production model
@@ -289,7 +372,7 @@ This does **not overlap** the current 2019+ training window. To use pollution fe
 | Stage | **Production** |
 | Algorithm | XGBoost (`max_depth=6, lr=0.05, n_estimators=500, subsample=0.8, colsample_bytree=0.8, min_child_weight=3`) |
 | Train / validate / test | 2019–2021 (224 rows) / 2022 (232) / 2023 (280) |
-| Split strategy | **Temporal — no random shuffling** (leakage-safe) |
+| Split strategy | **Temporal — no random shuffling**, but feature leakage and test-based model selection were found; not a leakage-free forecast evaluation |
 
 ### Test-set results (2023)
 
@@ -316,9 +399,9 @@ Static:          population_density, hotspot_rank
 
 ### ⚠️ Honest assessment
 
-**R² 0.286 and Outbreak F1 0.634 is demo-grade, not decision-grade.** Roughly 1 in 3 outbreak weeks is missed or false-alarmed. Nobody would pay for this, and it won't carry a paper on accuracy alone.
+**The reported R² 0.286 and Outbreak F1 0.634 are preliminary prototype metrics.** F1 alone does not tell us the fraction of outbreak weeks missed or false-alarmed; report precision, recall, and the confusion matrix separately. These numbers concern contemporaneous case prediction and do not validate occupancy or 1–4-week forecasts.
 
-This is **fine** under the research repositioning (§9) — the contribution there is honest evaluation methodology and rare data, not model performance. But it must not be oversold.
+**Code-level evaluation concerns:** all-history `hotspot_rank` includes held-out target information; neighboring target-week counts and contemporaneous weather are not automatically available at a forecast issue date; `register_best_model` chooses the winner on test RMSE. Row-based weather lags after the case join can skip calendar gaps. `predict.py` shifts a contemporaneous regressor rather than fitting horizon-specific targets, and feature-noise intervals are not calibrated predictive intervals. Correct these in a new research evaluation before making skill claims. A distinctive target does not excuse weak evidence (§9).
 
 **Why performance is limited:**
 - Only 8 districts with case data (56 districts contribute nothing to training)
@@ -361,6 +444,14 @@ This is **fine** under the research repositioning (§9) — the contribution the
 - 118 tests, ruff clean, `pyproject.toml` config
 - README, MODEL_CARD, DATA_DICTIONARY, STATUS_REPORT, ROADMAP_AND_BUSINESS
 
+**Git & CI (2026-10-01)**
+- Everything committed; `develop` merged to `main` via PR #2
+- CI fixed — Python 3.11, real `requirements.txt`, lint and test split, integration tests excluded
+
+**DGHS extractor (2026-10-01)**
+- Parser, alias map and validation dry run — 47,125 records verified, 0 parse errors (§5.8)
+- Niche 1 premise tested and largely disconfirmed (§5.9)
+
 ### ❌ Not done
 
 **Day 10 — monitoring (nothing exists)**
@@ -371,15 +462,14 @@ This is **fine** under the research repositioning (§9) — the contribution the
 
 **Day 11–12 remainder**
 - `IMPACT.md`
-- CI fix (currently broken — see §12)
-- **Git commit + merge `develop` → `main`**
 
 **Orchestration gaps**
 - `forecast_mart` build not wired into any DAG (manual `--forecast`)
 - No prediction DAG (`predict.py` runs manually despite its docstring referencing one)
 
 **The big one**
-- **64-district daily extraction from raw DGHS files** — see §5
+- **Postgres schema + loader for the 47,125 extracted DGHS records** — parser is done (§5.8), persistence is not
+- **The occupancy experiment** — the cheapest test of the central research claim (§9.7, §14)
 
 ---
 
@@ -412,65 +502,77 @@ Found during verification of "Days 1–7 done but untested."
 
 ## 9. Research positioning & literature findings
 
-### 9.1 Literature search verdict (2026-09-30)
+**Assessment refreshed 2026-10-01.** The project is a strong engineering starting point, but it is **not yet a submission-ready thesis/journal study**. The earlier novelty rankings are withdrawn, including the revisions preserved as “superseded” claims: occupancy forecasting, aggregate mortality forecasting, and surveillance-aware evaluation all have related prior work. A new target or a globally-first claim is not a substitute for sound evidence.
 
-**⚠️ The base project is NOT novel.** Bangladesh district-level ML dengue forecasting is saturated, mostly within the last 12 months:
+The detailed assessment, source comparison, multiple approaches, experiment protocol, and publication gates are in [`RESEARCH_PLAN.md`](RESEARCH_PLAN.md). No new forecasting experiment has been run in this assessment.
 
-- [District-Level Dengue EWS in Bangladesh](https://pmc.ncbi.nlm.nih.gov/articles/PMC13030265/) — hybrid explainable AI + Bayesian deep learning
-- [Bayesian hybrid statistical/ML dengue forecasting Bangladesh](https://www.medrxiv.org/content/10.1101/2025.09.14.25335716v1) — SARIMA-XGBoost, Sept 2025
-- [Interpretable tree-based dengue EWS Bangladesh](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC12063067/) — LightGBM + SHAP
-- [Data-driven ML dengue forecasting Bangladesh](https://onlinelibrary.wiley.com/doi/10.1002/hsr2.72147)
+### 9.1 What the literature check establishes
 
-**Also already covered:**
-- Dengue nowcasting / reporting-delay correction is an active field — [NobBS](https://www.biorxiv.org/content/10.1101/663823.full.pdf), [Brazil](https://journals.plos.org/plosntds/article?id=10.1371%2Fjournal.pntd.0012501), [Thailand](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC7055098/), [São Paulo](https://www.medrxiv.org/content/10.1101/2025.05.05.25326971.full.pdf)
-- Hospitalization forecasting under reporting delay — [published Jan 2026, Brazil, PLOS Digital Health](https://journals.plos.org/digitalhealth/article?id=10.1371%2Fjournal.pdig.0001206)
-- Dengue mortality prediction — exists but **patient-level clinical only** ([bedside score](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC8142072/), [lab-value models](https://bmcinfectdis.biomedcentral.com/articles/10.1186/s12879-018-3141-6))
+- **Bangladesh district prediction already exists:** [published EWS study, 2026](https://pubmed.ncbi.nlm.nih.gov/41893409/). Adding districts, SHAP, or another model is insufficient differentiation.
+- **Dengue hospital-burden forecasting already exists:** [Brazil hospitalization forecasts with reporting delays](https://journals.plos.org/digitalhealth/article?id=10.1371/journal.pdig.0001206), published **May 29, 2026**, rather than January as previously stated. This predicts admission flows; our proposed target is the reported inpatient stock.
+- **Dengue occupancy is already an active project aim:** [DART in Vietnam](https://www.dartdengue.org/) explicitly lists hospital-occupancy forecast engines. This is project-level prior work, not verification of a published result. Direct bed forecasting is also established, including [2008 work using dengue predictors](https://shu.elsevierpure.com/en/publications/predicting-bed-requirement-for-a-hospital-using-regression-models/).
+- **Population-level dengue mortality forecasts exist:** [India case/death time-series forecasting, 2025](https://pmc.ncbi.nlm.nih.gov/articles/PMC12007755/). Withdraw “all mortality prediction is patient-level.”
+- **Reporting-aware dengue evaluation is established:** [Thailand real-time forecast study, 2016](https://journals.plos.org/plosntds/article?id=10.1371/journal.pntd.0004761). Robustness to specific report interruptions remains a candidate extension to test, not a proven untouched field.
 
-### 9.2 ⭐ The opening
+This was a targeted scoping check. A reproducible full-text closest-work review, including DART outputs and datasets, remains required before any priority claim. “Not found in our search” does not mean “never done.”
 
-From the backfill literature, a key quoted finding:
+### 9.2 Claims to retire and measurement limits
 
-> **"At the time of recent publication, there are no dengue surveillance systems that maintain publicly available records of backfilling and updated case counts."**
+| Earlier statement | Current assessment |
+|---|---|
+| First public dengue revision corpus | No event-date × publication-date history; zero admission reconciliation discrepancies do not prove revisions never happen |
+| Direct occupancy eliminates LOS assumptions and is inherently novel | Direct prediction avoids an explicit LOS parameter; it does not eliminate assumptions about discharge dynamics or establish novelty |
+| Occupancy gives the number of beds a hospital will need | Reported census is treated load, not unmet demand or available staffed capacity; district totals are not a facility forecast |
+| Rising CFR establishes system failure | Aggregate deaths/admissions are not linked cohorts; reporting delay, case mix, referral and ascertainment confound the ratio |
+| Private share corrects underreporting | Independent ascertainment data are needed; test predictive information only with current fields |
+| A weak R² is acceptable because the target is new | A useful result still needs accuracy/calibration, decision value, or a rigorous informative negative finding |
 
-The 725 dated DGHS daily snapshots in `new dataset/` can reconstruct exactly this. Existing nowcasting papers must **model** delay distributions because they cannot **observe** them. This project can observe them.
+Use **reported dengue inpatient census**, rather than independently measured bed occupancy, until the DGHS measurement process is confirmed. Analyze the 64 district-reporting entities plus Dhaka City without double counting; validate residence versus hospital-location semantics. Sparse reported private admissions and data-quality exceptions (§5.8) are material research constraints.
 
-### 9.3 Five claimable niches (ranked)
+### 9.3 Multiple viable approaches
 
-**🥇 1 — First public dengue data-revision (vintage) corpus for an LMIC**
-Reconstruct per-district, per-day revision history from dated snapshots. Publish (a) the dataset, (b) empirical delay/backfill distributions by district and outbreak phase, (c) a test of whether existing nowcasting methods recover truth when ground truth is available.
-*Venue:* Scientific Data, Data in Brief, Epidemics. *Risk:* low. *Defensibility:* high — irreplicable without the archive.
+| Rank | Approach | Evidence needed and role |
+|---|---|---|
+| 1 | **Probabilistic hospital-burden benchmark** | Direct census versus strong direct and admission-derived baselines at 7/14/21/28 days; primary applied thesis direction |
+| 2 | **Reporting-gap robustness** | Quality-aware stock–flow/state-space extension, controlled masking with known targets, recovery evaluation and calibration; bounded extension to rank 1 |
+| 3 | **Public/private service dynamics** | Coverage audit and incremental out-of-year predictive value; stronger health-services claims require capacity/referral data |
+| 4 | **Reusable multi-field data resource** | Provenance, source permissions, independent technical validation, correction ledger, public reusable release; valid without a vintage claim |
+| 5 | **Aggregate mortality forecasting** | Sufficient events, pooled count models, correction/lag sensitivity and external-year validation; secondary outcome until feasible |
 
-**🥈 2 — Private-sector care-seeking share as a real-time surveillance-bias signal**
-Literature treats private care as a *limitation causing underreporting* ([systematic review](https://pmc.ncbi.nlm.nih.gov/articles/PMC4253126/), [Malaysia facility-use study](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC6831957/) — 54% of inpatient care was private). Nobody uses the *observed* gov/private ratio as a time-varying correction factor or capacity-stress indicator.
-*Questions:* Does private share rise as public capacity saturates? Does it predict subsequent underreporting? Can it correct incidence in real time?
-*Why strong:* inverts a known limitation into a usable signal; health-systems audience, not just ML.
+Choose **1 + one focused part of 2**. Treat sector mix as an ablation, the data panel as a research artifact, and mortality as optional. Do not build five disconnected novelty claims into one thesis.
 
-**🥉 3 — Population-level dengue mortality & CFR forecasting**
-All existing death prediction is patient-level clinical (needs lab values). Nobody forecasts district-level deaths / CFR as a time series. A *rising CFR at constant case counts* is the clearest health-system-failure signal and the thing a health ministry most needs.
+### 9.4 Recommended title and defensible claim
 
-**4 — Direct occupancy (prevalence) forecasting instead of incidence**
-Standard practice forecasts new cases then multiplies by assumed length-of-stay. The DGHS data contains "currently admitted" directly observed. Forecasting the prevalence state directly avoids the LOS assumption — and the derived-vs-observed gap is itself a publishable negative result.
-
-**5 — Benchmarking nowcasting methods against observed ground truth**
-Every nowcasting paper validates against *eventual finalised* counts. With a vintage corpus you can ask whether these methods recover the *true* delay distribution or merely fit a plausible one. Pairs naturally with Niche 1.
-
-### 9.4 Proposed thesis framing
-
-> **"Beyond case counts: surveillance-aware dengue forecasting under imperfect reporting in Bangladesh"**
+> **“Forecasting reported dengue hospital occupancy under imperfect surveillance in Bangladesh: a probabilistic district-level benchmark.”**
 >
-> Three contributions: (i) first public LMIC dengue revision corpus + empirical delay characterisation; (ii) public/private care-seeking ratio as real-time bias-correction and capacity-stress signal; (iii) district-level mortality/CFR forecasting as a health-system failure indicator.
+> We propose a provenance-aware benchmark to test whether reported occupancy and admission–exit dynamics improve 7–28-day dengue burden forecasts, and whether accounting for reporting gaps improves calibration and planning decisions.
 
-**Narrative:** *everyone else forecasts the number; this work forecasts the number AND characterises how wrong the number is when it arrives.*
+This is a **proposal**, not an achieved result. The potentially distinctive contribution is the specific data/evaluation combination, subject to literature verification. Stock–flow models, uncertainty methods and missingness-aware models are established concepts. If claiming a methodological advance, specify what changes and demonstrate its added value against equivalent-information comparators.
 
-**Tactic:** carve Niche 1 out as a standalone data paper early — fast, low-risk, produces a citable artifact while the larger work develops.
+### 9.5 What makes the study research-grade
 
-### 9.5 Liberating reframe
+The existing system supplies infrastructure and partial data extraction. The research package must add:
 
-Under this positioning, **model accuracy is not the contribution.** A modest model with rigorous real-time validation is *more* publishable than a strong model with inflated retrospective numbers, because it corrects the field rather than adding to the pile. The current R² 0.286 becomes part of the finding: *"even a well-specified model achieves only X under realistic conditions vs Y reported retrospectively."*
+1. Audited measurement definitions, a provenance-linked raw/clean panel, and an exception ledger; investigate the fresh NEEDS REVIEW result (§5.8).
+2. Issue-date-available features, explicit horizon labels, calendar-aware lags, training-only transformations, and validation-based model selection; address §6's leakage concerns.
+3. Persistence/seasonal-naive, direct time-series/quantile, and train-only admission-survival comparators. Cases × fixed LOS alone is insufficient.
+4. WIS, MAE, interval calibration, per-horizon/district/phase results, paired dependence-aware uncertainty, and pre-specified ablations.
+5. Independent-year validation and a genuine prospective archive; historical 2026 predictions remain retrospective.
+6. A useful empirical finding and a bounded decision evaluation. Capacity saturation or hospital savings need additional measured data.
 
-### 9.6 ⚠️ Verification required
+A rigorous negative result may be valuable, but weak forecasts plus a different target do not automatically form a publishable paper. See the gates in [`RESEARCH_PLAN.md` §7](RESEARCH_PLAN.md#7-publication-readiness-and-practical-schedule).
 
-The above came from ~6 searches, not a systematic review. **Must be independently verified** — especially Niche 2, which is the least certain. A proper systematic review is step one of the thesis regardless.
+### 9.6 Dataset and interruption cautions
+
+The six-day July 2024 gap is observed; its cause and the 343-count Dhaka discrepancy are not independently resolved. The Rajshahi note identifies non-reporting, but validate whether fields were missing or carried forward. Neither event supplies true values during the missing interval. Use controlled masking of observed, audited targets for quantitative robustness tests, and keep it distinct from actual outage evidence.
+
+The dry run's 58 discharge drops and one death drop are **transitions**, and its six annotation rows are not six independent correction events. They support a quality ledger, not a complete revision history. The current parser has eight metrics and does not yet extract daily death columns. Do not fill missing daily deaths with zero or silently clip signed cumulative corrections.
+
+### 9.7 How to proceed and where to publish
+
+Audit/export and the review/protocol come first; then a 7–28-day occupancy feasibility study with strong baselines. A production loader is useful but is not required for an offline backtest. Add the reporting-gap extension only after the core target and evaluation work. Keep the dashboard as a demo and pause cosmetic expansion.
+
+A narrow, well-validated A/B study may suit a health-informatics/public-health conference. A fuller study can fit a digital-health journal; a separate verified reusable resource can fit a data journal. These are plausible audience matches, not acceptance guarantees. A top general ML venue would require stronger methodological novelty and broader evidence. No results or acceptance probabilities should be invented.
 
 ---
 
@@ -488,9 +590,9 @@ Full detail in [`ROADMAP_AND_BUSINESS.md`](ROADMAP_AND_BUSINESS.md). Summary:
 
 **Why sustainable:** data network effects (every week compounds and can't be bought retroactively); one engine serves many buyers at near-zero marginal cost; the public-good version *generates the data* that powers the commercial versions.
 
-**The gating item:** *"nobody pays for a 63%-accurate outbreak flag."* Step 0 is real recent data → retrain → backtest slide (*"X weeks lead time, Y% of outbreak-weeks caught"*). No backtest = no sale.
+**The gating item:** demonstrate useful calibrated forecasts and a concrete planning decision. F1 0.634 is not “63% accuracy,” and a backtest alone does not establish willingness to pay. Commercial demand needs partner/user evidence.
 
-**Note the alignment:** the burden-forecasting research direction (§9, Niches 3–4) is *also* the strongest product direction. "How many beds will I need?" is what a hospital pays for and what nobody has published. Research and revenue point the same way.
+**Potential alignment:** reported hospital-burden forecasting (§9) may support surge planning. Facility-level sales claims require catchment, referral, staffed-bed capacity, and validation with a hospital; district census forecasts alone do not establish unmet demand or revenue.
 
 ---
 
@@ -517,10 +619,10 @@ Full detail in [`ROADMAP_AND_BUSINESS.md`](ROADMAP_AND_BUSINESS.md). Summary:
 
 | Issue | Detail |
 |---|---|
-| **Nothing committed to git** | All Days 1–9 work, all bug fixes, all docs are uncommitted. On disk only. |
-| **CI is broken** | `.github/workflows/ci.yml` installs only `ruff pytest` — but tests import pandas, fastapi, streamlit, psycopg2. It will fail. Also pins Python 3.10 while the stack runs 3.11. |
 | **Docker goes down frequently** | Power cuts on this machine. Data survives (named volumes), but the stack needs `docker compose up -d` after each. |
 | **Model not decision-grade** | R² 0.286, F1 0.634. Do not oversell. |
+| **`new dataset/` exists only on this machine** | Gitignored (correctly — 26 MB of binaries), so a fresh clone cannot run the extractor or its dry run. **There is no second copy. Back it up.** |
+| **Research evidence incomplete** | Revision priority claim withdrawn; burden forecasting has related prior work. Target quality and leakage-free evaluation precede novelty/performance claims (§9, §14). |
 
 ### 🟡 Minor
 
@@ -587,33 +689,75 @@ docker exec -w /opt/airflow -u airflow dengue_airflow_scheduler python -m ruff c
 
 # --- Screenshots (Playwright + headless Chromium in the scheduler container) ---
 docker exec -w /opt/airflow dengue_airflow_scheduler python scripts/screenshot_dashboard.py
+
+# --- DGHS extraction (runs on the HOST, not in a container) ---
+# Needs `new dataset/` present; reads the workbooks directly, writes nothing to the DB.
+python scripts/dghs_dry_run.py                      # all 725 sheets, ~2 min
+python scripts/dghs_dry_run.py --limit 30           # quick pass
+python scripts/dghs_dry_run.py --out report.json    # full JSON report
 ```
 
 > **Note:** Run `docker exec` from **PowerShell**, not Git Bash, to avoid path mangling.
+
+> **Note:** The dry run prints Bangla. It forces UTF-8 on stdout itself, but if you pipe it
+> somewhere that re-imposes cp1252 you will get `UnicodeEncodeError` — use `--out` and read
+> the JSON instead.
 
 ---
 
 ## 14. Next steps
 
-### Immediate (protects existing work)
-1. **Fix CI** — install real dependencies, align Python to 3.11
-2. **Commit everything** — Days 1–9, 16 bug fixes, all docs are uncommitted
+**Research takes priority.** Follow [`RESEARCH_PLAN.md`](RESEARCH_PLAN.md) for targets, comparators, split rules, quality policies and publication gates. The revised direction has not yet been experimentally validated.
 
-### The unlock (research + product foundation)
-3. **Build the 64-district DGHS extractor**, preserving vintage structure:
-   ```
-   (district, report_date, as_of_date,
-    gov_admissions, private_admissions, total_admissions,
-    cumulative_admissions, deaths, currently_admitted, discharged)
-   ```
-   **Critical:** preserve the snapshot dimension (`as_of_date`) rather than flattening to a final series. That distinction is what turns a dashboard dataset into a research dataset.
+### 1. Audit and freeze the study design (approximately days 1–3)
 
-### Then
-4. **Systematic literature review** to confirm the niches in §9
-5. **Open-Meteo integration** — kills both the 3-month lag *and* the weather-persistence assumption (16-day real forecasts). Archive is ERA5-derived → minimal train/serve skew. https://open-meteo.com
-6. **Retrain on 2016–2025 daily, 64 districts** → produce the backtest
-7. **Day 10** — Evidently drift monitoring + auto-retrain DAGs
-8. `IMPACT.md`, merge `develop` → `main`
+- Export the parsed district-day panel to a versioned tidy file with original/clean values, quality flags, source hashes and annotation links. Audit negative census/discharges, stock identities, national discharge mismatches, sector reporting, geography and the unresolved Dhaka reference difference.
+- Complete the closest-work review and freeze the primary question, 7/14/21/28-day census targets, issue-time availability assumptions and independent validation dates.
+- Implement the idempotent Postgres loader and synthetic-fixture tests alongside the export if useful; the scientific feasibility study can run offline first. Store Dhaka City as a separate reporting entity.
+- Keep report date, actual acquisition/publication time where known, and extraction version distinct. One calendar sheet per date is not a historical vintage dimension. Daily death columns need a parser extension before claiming they are extracted.
+
+### 2. Run the occupancy feasibility study (approximately days 4–10)
+
+Use a daily calendar and only past/issue-date-available inputs. Compare persistence/seasonal-naive, direct autoregressive/quantile, and admission-derived occupancy with an estimated training-only survival kernel, including existing inpatients. Fit explicit horizon labels; do not reuse shifted contemporaneous case predictions. Compare MAE, WIS and calibration by horizon and entity, including failures. No experiment has been run yet, and a win over a fixed-LOS proxy alone would not establish a thesis or product.
+
+### 3. Build the bounded research extension (weeks 2–4)
+
+Test stock–flow modeling with explicit observation error and report-age/quality inputs against equally informed baselines. Add admissions, exits, sector share and lagged weather through ablations. Test controlled missing-report blocks on known targets and examine actual documented interruption recovery separately. Do not score imputed targets as truth.
+
+### 4. Validate and package the evidence (weeks 4–12+, source-dependent)
+
+Recover comparable 2026 reports for a frozen temporal holdout. Start timestamped prospective forecasts only after locking the protocol; seasonal follow-up takes real elapsed time. Add archived issue-date weather forecasts only when comparing their incremental value. Produce reproducible tables/figures, source/cleaning documentation, code/data releases with appropriate permissions, and a bounded manuscript. Partner review can establish planning thresholds and capacity semantics; no outreach is performed by this plan.
+
+### 5. Resume product infrastructure after the research gate
+
+Drift monitoring, loader orchestration, alerts and dashboard improvements follow a stable evaluation. Keep automatic model promotion out of the held-out experiment. Do not add pollutants, mobility or another architecture unless a stated hypothesis and available data justify them.
+
+---
+
+## 14a. Getting 2026 data (verified 2026-10-01)
+
+The workbooks in `new dataset/` cover 2024–2025 only. 2026 matters for two of three reasons:
+
+| Use | Blocked by the gap? |
+|---|---|
+| **Prediction** | **No.** The 18 features are weather-driven; there is no lagged-case input. `forecast_mart` already substitutes last year's same-week value for `cases_spatial_lag`. Serving works from ERA5 alone. |
+| **Evaluation** | **Yes.** Comparable 2026 targets are needed for a separate year holdout; historical dates are retrospective, and only issue-time-archived future forecasts are prospective. No outbreak-severity claim is required to justify this validation year. |
+| **Training** | Partly. More comparable years can improve development coverage, but do not use a reserved validation year for fitting/tuning and then describe its scores as independent. |
+
+**Source — district-level daily press releases as PDF:**
+
+```bash
+curl -A "Mozilla/5.0" \
+  -e "https://dghs.gov.bd/pages/static-pages/dengue-press-release-gxrgtg-6a9eb4cc7a024513d1b8c896" \
+  -O "https://dashboard.dghs.gov.bd/osource/images/docs/vpr/20260903_dengue_all.pdf"
+```
+
+- The archive page links **1,882 PDFs back to 2019-08-27**, through 2026-09-03. Files after that date moved to a separate listing (opaque hashed slugs under `/pages/static-pages/`) — **not yet located**.
+- ⚠️ **The `Referer` header is required.** Without it the server returns **403**, not 404 — easy to misdiagnose as a wrong URL.
+- Same facility-level tables and columns as the workbooks.
+- ⚠️ **The Bangla text layer is font-mangled** (`মেডিকেল কলেজ` extracts as `র রিমকল কমলজ`) — a legacy Bijoy/ASCII cmap. Bangla *digits* extract correctly, so numbers are recoverable via row position and serial number, but district names need a cmap repair or positional matching.
+- Prior art worth reading before writing ours: [`sps1590/dengue_daily_report`](https://github.com/sps1590/dengue_daily_report), which solves the same parsing problem.
+- The [DGHS dashboard](https://dashboard.dghs.gov.bd/pages/heoc_dengue_v1.php) itself is **division-level only**, with no district breakdown and no export. The PDFs are the only district-level route.
 
 ### Additional data sources worth adding
 
@@ -640,6 +784,7 @@ docker exec -w /opt/airflow dengue_airflow_scheduler python scripts/screenshot_d
 | [`STATUS_REPORT.md`](STATUS_REPORT.md) | Chronological build narrative, bug-fix log, day-by-day state |
 | [`MODEL_CARD.md`](MODEL_CARD.md) | Model purpose, intended use, metrics, training data, ethics, maintenance (Mitchell et al. template) |
 | [`DATA_DICTIONARY.md`](DATA_DICTIONARY.md) | Every column in every table, plus Redis keys and filesystem artifacts |
+| [`RESEARCH_PLAN.md`](RESEARCH_PLAN.md) | Current research assessment, verified prior work, alternative approaches, audit, experimental protocol and publication gates |
 | [`ROADMAP_AND_BUSINESS.md`](ROADMAP_AND_BUSINESS.md) | Technical roadmap tiers, business-model survey, implementation phases, risks |
 | **`PROJECT_CONTEXT.md`** | **This file — master context** |
 
@@ -647,4 +792,4 @@ docker exec -w /opt/airflow dengue_airflow_scheduler python scripts/screenshot_d
 
 ## One-paragraph summary for a newcomer
 
-A working end-to-end dengue forecasting system for Bangladesh: real Copernicus ERA5 weather ingested via Airflow into PostGIS, features engineered in SQL, four models trained with MLflow auto-promotion (XGBoost in Production), served through FastAPI and a Streamlit dashboard showing current-week risk maps for all 64 districts. 118 tests pass and the code is lint-clean, but **nothing is committed to git**, the CI is broken, and Day 10 (monitoring) was never started. The model is demo-grade (R² 0.286) because training data covers only 8 divisions weekly through 2023. **The decisive asset is a newly-added folder of raw DGHS daily reports containing all 64 districts × 725 days × 7 metrics — including deaths, hospital occupancy, and a government/private care split — of which only ~8% is currently extracted.** Because each file is a dated snapshot, the surveillance revision history can be reconstructed, which the literature says no public dengue system provides. That property, not the model, is the project's path to publishable novelty and to a defensible product.
+A working Bangladesh dengue engineering prototype with weather ingestion, PostGIS, MLflow, API and dashboard. Its recorded case-model scores are preliminary and do not establish issue-time-valid multi-horizon skill (§6). A local DGHS archive supplies 725 reports and 47,125 records across 64 district-reporting entities plus Dhaka City, with admissions, reported inpatient census, discharges, deaths and sector splits. Extraction works, but the fresh audit returns NEEDS REVIEW, and eight metrics rather than daily death splits are currently recovered. The revision-corpus claim is withdrawn; occupancy, mortality and reporting-aware forecasting have related prior work. The recommended research is a provenance-aware probabilistic hospital-census benchmark with strong direct/admission-derived baselines and one bounded reporting-gap extension. It is a promising thesis proposal, not yet a finished publication or validated planning product. Audit/export, review/protocol and the feasibility backtest come next; see RESEARCH_PLAN.md for the evidence and gates.

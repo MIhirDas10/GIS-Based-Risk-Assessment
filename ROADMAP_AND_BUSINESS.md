@@ -2,13 +2,23 @@
 
 *A strategy document: what's built, what's missing, where it could go, and how to make it a sustainable product rather than a throwaway portfolio piece.*
 
-*Last updated: 2026-05-26*
+*Last updated: 2026-10-01; historical engineering/business detail retained*
+
+---
+
+## Research-first update — 2026-10-01
+
+The current scientific plan is in [`RESEARCH_PLAN.md`](RESEARCH_PLAN.md); it takes precedence over the older product roadmap below. The project is not yet a validated research study. Related Bangladesh dengue, hospital-burden, occupancy and mortality forecasting work exists, so a dashboard, a new model or a district map does not establish novelty.
+
+Prioritize a provenance-linked inpatient-census panel, issue-time-valid probabilistic forecasts, strong direct/admission-derived baselines, and one bounded reporting-gap extension. Treat public/private share as an exploratory predictor rather than an underreporting correction. Hospital-specific demand and capacity forecasts require facility/catchment/referral and staffed-bed data beyond district totals. Revenue, adoption and acceptance are hypotheses needing evidence; F1 is not percent accuracy.
+
+The older commercial sequences and infrastructure status are background. They do not replace the quality audit, frozen protocol, independent-year validation and planning-value evaluation. No new forecast experiment, deployment, source-rights determination or outreach was performed in this assessment.
 
 ---
 
 ## 0. The one-line pitch
 
-> **Climate-driven dengue outbreak early-warning for Bangladesh** — district-level weekly case forecasts that turn free satellite weather data into 2–4 weeks of lead time for public-health decisions.
+> **Research proposal: dengue hospital-burden forecasts for Bangladesh** — test probabilistic 7–28-day reported inpatient-census forecasts and their reliability under reporting gaps. Lead time and decision value remain to be demonstrated.
 
 The technical asset already exists. The question this doc answers: **who needs it, who pays, and how do we keep it alive?**
 
@@ -22,7 +32,7 @@ The technical asset already exists. The question this doc answers: **who needs i
 - [x] 4 ingestion modules, all working: boundaries (64 districts), disease (856 weekly rows), population (WorldPop 2020), **real ERA5 weather (2019→2026, all 64 districts)**
 - [x] 5 Airflow DAGs orchestrating ingestion + feature build
 - [x] Feature mart: 7-step SQL CTE pipeline, 18 ML features (lags, rolling, interactions, spatial lag, cyclical, hotspot)
-- [x] 4 models trained (Seasonal Naive, Ridge, XGBoost, LightGBM) with temporal split (no leakage)
+- [x] 4 models trained (Seasonal Naive, Ridge, XGBoost, LightGBM) with temporal split (feature leakage and test-based selection now identified; see RESEARCH_PLAN.md)
 - [x] MLflow registry with auto-promotion (XGBoost in **Production**, RMSE 1129, R² 0.286, Outbreak F1 0.634)
 - [x] Prediction pipeline → GeoJSON maps + Redis cache + DB prediction log
 
@@ -58,7 +68,7 @@ The technical asset already exists. The question this doc answers: **who needs i
 - [ ] No prediction DAG (predict.py runs manually; its docstring references an orchestration DAG that doesn't exist)
 
 ### The big honest gap: **model accuracy & recency**
-- [ ] **R² 0.286 / Outbreak F1 0.63 is "interesting demo," not "decision-grade."** Nobody pays for a 63%-accurate outbreak flag yet.
+- [ ] **R² 0.286 / Outbreak F1 0.63 are prototype metrics.** F1 is not accuracy; planning value and willingness to pay remain untested, and evaluation concerns need correction first.
 - [ ] **Disease ground truth stops at 2023.** Predictions for 2026 use last-year spatial-lag stand-ins — fine for a demo, not validated against reality.
 - [ ] **3-month weather lag** (ERA5-Land) — "current" is really ~12 weeks ago.
 
@@ -91,7 +101,7 @@ These three are the difference between a project and a product. Everything in §
 | **Multi-country** (start with dengue-endemic neighbors: India, Pakistan, Philippines, Brazil) | The architecture is country-agnostic; data sources are global (ERA5, WorldPop are worldwide) |
 | Probabilistic forecasts (quantile regression / conformal prediction) | "70% chance of >500 cases" is far more actionable than a point estimate — and required for insurance |
 | Hospital-level demand model (beds, IV fluids, blood platelets) | Converts an epidemiology tool into an operations tool people budget for |
-| Spatial spread model (graph neural net on the district adjacency) | Genuinely novel; publishable; defensible |
+| Spatial spread model (graph neural net on the district adjacency) | Established model family; requires a verified gap and rigorous incremental-value evidence |
 
 ---
 
@@ -187,7 +197,7 @@ Two paying segments, same product, minimal extra build:
 - It's **defensible**: the moat is data + validation track record, which compounds over time.
 - It's **expandable**: one engine → many diseases → many countries → many buyers.
 - It's **dual-purpose**: the same code saves lives *and* can fund itself — you're not choosing between impact and sustainability.
-- It's **publishable**: the spatial-spread + early-warning validation is genuine research; a paper is both credibility and marketing.
+- It has **research potential**: a bounded contribution with audited data, fair baselines and independent validation can support a thesis or submission; publication is not established by the current prototype.
 
 The thing that makes projects "flush away" is that they're static and serve nobody. This one updates itself weekly, notifies a real decision-maker, and gets smarter with every season. That's the opposite of throwaway — **if** you close the accuracy gap and put it in front of one real user.
 
@@ -195,8 +205,8 @@ The thing that makes projects "flush away" is that they're static and serve nobo
 
 ## 9. Recommended immediate next 3 actions
 
-1. **Scrape 2024–2026 DGHS case data → retrain → produce the backtest.** (Turns the demo into evidence.)
-2. **Finish Day 10 (drift + retrain) and ship Critical-tier alerts.** (Turns the dashboard into a service.)
-3. **Email icddr,b / one private hospital with the backtest slide.** (Turns the service into a conversation.)
+1. **Audit/export the DGHS panel and freeze the research protocol.** Resolve or flag measurement exceptions and verify the closest literature.
+2. **Run the 7–28-day occupancy feasibility benchmark.** Include persistence, direct probabilistic models and training-only admission-survival comparators; a fixed-LOS proxy alone is insufficient.
+3. **Obtain independent-year validation and test reporting-gap robustness.** Package data, code and findings before expanding alerts, automatic retraining or commercial claims.
 
-Everything else follows from having (a) proof it works and (b) one real user who cares.
+See RESEARCH_PLAN.md for the staged schedule, alternative publication routes and go/no-go decisions. Partner discussions can later validate the planning use case; this assessment sends no messages.
