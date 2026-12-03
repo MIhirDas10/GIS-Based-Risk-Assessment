@@ -201,3 +201,90 @@ def test_compute_risk_scores_negative_clipped():
     })
     out = compute_risk_scores(df)
     assert (out["risk_score"] >= 0).all()
+
+
+# ---------------------------------------------------------------------------
+# Model selection — src/models/train.py::select_winner
+#
+# Regression tests for a real defect: the winner used to be chosen with
+# min(..., key=metrics["rmse"]), where rmse is the TEST-year score. Selecting
+# on test and then quoting that same score reports a number the selection has
+# already fitted to. Selection now reads the validation year only.
+# ---------------------------------------------------------------------------
+
+def _result(name, val_rmse, test_rmse):
+    """Minimal result dict in the shape the training pipeline emits."""
+    return {"name": name, "metrics": {"val_rmse": val_rmse, "rmse": test_rmse}}
+
+
+def test_select_winner_uses_validation_not_test():
+    """The validation winner must win even when another model looks better on test.
+
+    xgboost has the worse test RMSE here but the better validation RMSE. Under
+    the old test-based selection, lightgbm won. It must not.
+    """
+    from src.models.train import select_winner
+
+    results = [
+        _result("seasonal_naive", 900.0, 1000.0),
+        _result("lightgbm", 800.0, 400.0),   # better on TEST
+        _result("xgboost", 500.0, 700.0),    # better on VALIDATION
+    ]
+    selection = select_winner(results)
+
+    assert selection["best"]["name"] == "xgboost"
+    assert selection["best_val_rmse"] == 500.0
+
+
+def test_select_winner_improvement_measured_on_validation():
+    """Improvement over baseline is a validation quantity, not a test one."""
+    from src.models.train import select_winner
+
+    results = [
+        _result("seasonal_naive", 1000.0, 1200.0),
+        _result("xgboost", 750.0, 600.0),
+    ]
+    selection = select_winner(results)
+
+    # 25% better on validation; the test figures would imply 50%.
+    assert selection["improvement_pct"] == pytest.approx(25.0)
+
+
+def test_select_winner_returns_none_without_validation_scores():
+    """No validation data must stop selection, not silently fall back to test."""
+    from src.models.train import select_winner
+
+    results = [
+        _result("seasonal_naive", None, 1000.0),
+        _result("xgboost", None, 400.0),
+    ]
+    assert select_winner(results) is None
+
+
+def test_select_winner_ignores_candidates_missing_validation_scores():
+    """A model without a validation score cannot be chosen on its test score."""
+    from src.models.train import select_winner
+
+    results = [
+        _result("seasonal_naive", 900.0, 1000.0),
+        _result("lightgbm", None, 100.0),    # unbeatable on test, unscored on val
+        _result("xgboost", 700.0, 800.0),
+    ]
+    selection = select_winner(results)
+
+    assert selection["best"]["name"] == "xgboost"
+    assert [r["name"] for r in selection["scored"]] == ["xgboost"]
+
+
+def test_select_winner_excludes_baseline_from_candidates():
+    """The baseline is the thing to beat; it can never be the registered model."""
+    from src.models.train import select_winner
+
+    results = [
+        _result("seasonal_naive", 100.0, 100.0),   # best val score overall
+        _result("xgboost", 700.0, 800.0),
+    ]
+    selection = select_winner(results)
+
+    assert selection["best"]["name"] == "xgboost"
+    assert selection["improvement_pct"] < 0        # loses to baseline, caller must reject

@@ -12,8 +12,8 @@ Models (in order):
 
 Validation strategy (CRITICAL — no random splits):
     Train:    2019–2021  (3 years)
-    Validate: 2022       (tune hyperparams)
-    Test:     2023       (final evaluation, never touched during tuning)
+    Validate: 2022       (tune hyperparams AND select the winning model)
+    Test:     2023       (read once, after the winner is fixed)
 
 Metrics logged per model:
     RMSE, MAE, MAPE, R²
@@ -25,8 +25,12 @@ Artifacts logged per model:
     actual vs predicted scatter plot
 
 MLflow registry flow:
-    Best model on test set → registered as "dengue_risk_model"
-    If it beats baseline by >15% RMSE → promoted to Production
+    Best model on the VALIDATION year → registered as "dengue_risk_model"
+    If it beats the baseline by >15% validation RMSE → promoted to Production
+
+    Selection used to read test RMSE, which meant the reported test score had
+    already been fitted by the act of choosing. Both the choice and the
+    promotion gate now read validation only; test is reported, never consulted.
 
 Usage:
     python train.py                          # full pipeline
@@ -257,6 +261,27 @@ def compute_metrics(
 
 
 # ---------------------------------------------------------------------------
+# Validation scoring
+#
+# Model selection reads these, never the test metrics. Selecting on test and
+# then reporting that same test score makes the reported number optimistic by
+# an unknown amount, because the choice of model has already been fitted to it.
+# The test year is touched once, after the winner is fixed.
+# ---------------------------------------------------------------------------
+
+def validation_rmse(model, data: dict) -> float | None:
+    """RMSE of a fitted model on the validation year, or None if there is none."""
+    if data.get("X_val") is None or len(data["X_val"]) == 0:
+        return None
+    val_pred = np.clip(model.predict(data["X_val"]), 0, None)
+    return float(np.sqrt(mean_squared_error(data["y_val"], val_pred)))
+
+
+def _fmt_rmse(value: float | None) -> str:
+    return "n/a (no validation year)" if value is None else f"{value:.2f}"
+
+
+# ---------------------------------------------------------------------------
 # Plotting helpers (saved as MLflow artifacts)
 # ---------------------------------------------------------------------------
 
@@ -350,34 +375,53 @@ def plot_shap_summary(model, X, feature_names, title, save_path):
 # Model 1 — Seasonal Naive Baseline
 # ---------------------------------------------------------------------------
 
+def _seasonal_naive_predict(df_target: pd.DataFrame, df_pool: pd.DataFrame) -> np.ndarray:
+    """Predict each target row from the same (district, week) in the most recent pool year.
+
+    `df_pool` must contain only years strictly earlier than `df_target`, or the
+    baseline sees the future and stops being a floor.
+    """
+    predictions = []
+    for _, row in df_target.iterrows():
+        prior = df_pool[
+            (df_pool["district_id"] == row["district_id"]) &
+            (df_pool["week"] == row["week"])
+        ]
+        # Most recent prior year's value, or 0 if that week was never observed.
+        pred = prior.loc[prior["year"].idxmax(), TARGET_COL] if len(prior) > 0 else 0
+        predictions.append(pred)
+    return np.array(predictions, dtype=float)
+
+
 def train_seasonal_naive(data: dict, outbreak_threshold: int) -> dict:
     """
     Seasonal naive: predict same week last year's cases.
     This is the absolute floor — any real model MUST beat this.
+
+    Scored on BOTH validation and test. The validation score is what model
+    selection compares against (see `register_best_model`); the test score is
+    reported once at the end alongside the selected model's.
     """
     log.info("=" * 50)
     log.info("MODEL 1: Seasonal Naive Baseline")
     log.info("=" * 50)
 
-    df_test  = data["df_test"]
-    df_train_val = pd.concat([data["df_train"], data["df_val"]])
+    df_train, df_val, df_test = data["df_train"], data["df_val"], data["df_test"]
 
-    # For each (district, week) in test, find same week in most recent prior year
-    predictions = []
-    for _, row in df_test.iterrows():
-        prior = df_train_val[
-            (df_train_val["district_id"] == row["district_id"]) &
-            (df_train_val["week"] == row["week"])
-        ]
-        # Use the most recent year's value, or 0 if no prior year exists for that week
-        pred = prior.loc[prior["year"].idxmax(), TARGET_COL] if len(prior) > 0 else 0
-        predictions.append(pred)
+    # Test predictions may draw on train+val; both precede the test year.
+    y_pred = _seasonal_naive_predict(df_test, pd.concat([df_train, df_val]))
+    metrics = compute_metrics(df_test[TARGET_COL].values, y_pred, outbreak_threshold)
 
-    y_pred = np.array(predictions, dtype=float)
-    y_test = df_test[TARGET_COL].values
+    # Validation predictions may draw on train only.
+    if len(df_val) > 0:
+        val_pred = _seasonal_naive_predict(df_val, df_train)
+        metrics["val_rmse"] = float(
+            np.sqrt(mean_squared_error(df_val[TARGET_COL].values, val_pred))
+        )
+    else:
+        metrics["val_rmse"] = None
 
-    metrics = compute_metrics(y_test, y_pred, outbreak_threshold)
-
+    log.info("  Val RMSE: %s", _fmt_rmse(metrics["val_rmse"]))
     log.info("  RMSE: %.2f  |  MAE: %.2f  |  R²: %.3f  |  Outbreak F1: %.3f",
              metrics["rmse"], metrics["mae"], metrics["r2"], metrics["outbreak_f1"])
 
@@ -414,7 +458,9 @@ def train_ridge(data: dict, outbreak_threshold: int) -> dict:
     y_pred = np.clip(y_pred, 0, None)  # cases can't be negative
 
     metrics = compute_metrics(data["y_test"], y_pred, outbreak_threshold)
+    metrics["val_rmse"] = validation_rmse(model, data)
 
+    log.info("  Val RMSE: %s", _fmt_rmse(metrics["val_rmse"]))
     log.info("  RMSE: %.2f  |  MAE: %.2f  |  R²: %.3f  |  Outbreak F1: %.3f",
              metrics["rmse"], metrics["mae"], metrics["r2"], metrics["outbreak_f1"])
 
@@ -499,7 +545,13 @@ def train_xgboost(data: dict, outbreak_threshold: int) -> dict:
 
     metrics = compute_metrics(data["y_test"], y_pred, outbreak_threshold)
     metrics["best_val_rmse"] = best_val_rmse
+    # Recomputed through the shared helper so every model's val_rmse is built
+    # the same way (the sweep above scores un-clipped predictions). Note this
+    # score is mildly optimistic for the boosters, whose hyperparameters were
+    # chosen on this same validation year -- unlike Ridge, which does no sweep.
+    metrics["val_rmse"] = validation_rmse(best_model, data)
 
+    log.info("  VAL  — RMSE: %s", _fmt_rmse(metrics["val_rmse"]))
     log.info("  TEST — RMSE: %.2f  |  MAE: %.2f  |  R²: %.3f  |  Outbreak F1: %.3f",
              metrics["rmse"], metrics["mae"], metrics["r2"], metrics["outbreak_f1"])
 
@@ -578,7 +630,13 @@ def train_lightgbm(data: dict, outbreak_threshold: int) -> dict:
 
     metrics = compute_metrics(data["y_test"], y_pred, outbreak_threshold)
     metrics["best_val_rmse"] = best_val_rmse
+    # Recomputed through the shared helper so every model's val_rmse is built
+    # the same way (the sweep above scores un-clipped predictions). Note this
+    # score is mildly optimistic for the boosters, whose hyperparameters were
+    # chosen on this same validation year -- unlike Ridge, which does no sweep.
+    metrics["val_rmse"] = validation_rmse(best_model, data)
 
+    log.info("  VAL  — RMSE: %s", _fmt_rmse(metrics["val_rmse"]))
     log.info("  TEST — RMSE: %.2f  |  MAE: %.2f  |  R²: %.3f  |  Outbreak F1: %.3f",
              metrics["rmse"], metrics["mae"], metrics["r2"], metrics["outbreak_f1"])
 
@@ -698,14 +756,57 @@ def log_model_to_mlflow(
 # Model registry
 # ---------------------------------------------------------------------------
 
+def select_winner(results: list[dict]) -> dict | None:
+    """Choose the winning model on validation RMSE. Pure — no MLflow, no I/O.
+
+    Returns None when no candidate carries a validation score, or when the
+    seasonal-naive baseline has none to compare against. Returning None rather
+    than quietly falling back to test RMSE is the point of this function: a
+    silent fallback is the original bug.
+
+    Separated from `register_best_model` so the decision can be tested without
+    a registry or a database.
+    """
+    candidates = [
+        r for r in results
+        if r["name"] != "seasonal_naive" and r["metrics"].get("val_rmse") is not None
+    ]
+    baseline_val = next(
+        (r["metrics"].get("val_rmse") for r in results if r["name"] == "seasonal_naive"),
+        None,
+    )
+    if not candidates or baseline_val is None:
+        return None
+
+    best = min(candidates, key=lambda r: r["metrics"]["val_rmse"])
+    best_val = best["metrics"]["val_rmse"]
+    return {
+        "best": best,
+        "best_val_rmse": best_val,
+        "baseline_val_rmse": baseline_val,
+        "improvement_pct": (baseline_val - best_val) / baseline_val * 100,
+        "scored": candidates,
+    }
+
+
 def register_best_model(
     results: list[dict],
     baseline_rmse: float,
     skip_registry: bool = False,
 ):
     """
-    Register the best model (lowest test RMSE) in MLflow model registry.
-    Promote to Production if it beats the seasonal naive baseline by >15%.
+    Register the best model in the MLflow registry, chosen on VALIDATION RMSE.
+    Promote to Production if it beats the seasonal naive baseline by >15%,
+    also measured on validation.
+
+    `baseline_rmse` is the seasonal naive's TEST RMSE and is used only for the
+    final report line, never for the decision.
+
+    Selection and promotion both read the validation year. Choosing the winner
+    on test and then quoting that same test score as the model's performance
+    reports a number the selection has already fitted to; with four candidates
+    the optimism is small but real, and it is free to avoid. The test year is
+    read once, after the winner is fixed, and that is the number to quote.
     """
     if skip_registry:
         log.info("Skipping model registry (--skip-registry flag)")
@@ -717,21 +818,40 @@ def register_best_model(
         log.warning("No ML models to register")
         return
 
-    best = min(ml_results, key=lambda r: r["metrics"]["rmse"])
-    best_rmse = best["metrics"]["rmse"]
-    improvement = (baseline_rmse - best_rmse) / baseline_rmse * 100
-
-    log.info("-" * 50)
-    log.info("MODEL SELECTION")
-    log.info("-" * 50)
-    log.info("  Baseline (naive) RMSE:  %.2f", baseline_rmse)
-    log.info("  Best model:             %s", best["name"])
-    log.info("  Best model RMSE:        %.2f", best_rmse)
-    log.info("  Improvement:            %.1f%%", improvement)
-
-    if best_rmse >= baseline_rmse:
+    selection = select_winner(results)
+    if selection is None:
+        # Without a validation year there is no honest basis for choosing a
+        # winner or promoting it. Falling back to test selection is what this
+        # function exists to prevent, so stop instead.
         log.warning(
-            "Best model does NOT beat baseline — not registering. "
+            "No validation scores available — refusing to select on test RMSE. "
+            "Check that VALIDATE_YEAR (%s) is present in the feature mart.",
+            VALIDATE_YEAR,
+        )
+        return
+
+    best = selection["best"]
+    best_val = selection["best_val_rmse"]
+    baseline_val = selection["baseline_val_rmse"]
+    improvement = selection["improvement_pct"]
+    scored = selection["scored"]
+    best_rmse = best["metrics"]["rmse"]          # test, for reporting only
+
+    log.info("-" * 50)
+    log.info("MODEL SELECTION  (on validation year %d)", VALIDATE_YEAR)
+    log.info("-" * 50)
+    for r in sorted(scored, key=lambda r: r["metrics"]["val_rmse"]):
+        log.info("  %-20s val RMSE %8.2f", r["name"], r["metrics"]["val_rmse"])
+    log.info("  Baseline (naive) val RMSE:  %.2f", baseline_val)
+    log.info("  Selected:                   %s", best["name"])
+    log.info("  Improvement over baseline:  %.1f%%  (validation)", improvement)
+    log.info("  --- test year %d, read once, after selection ---", TEST_YEAR)
+    log.info("  Selected model test RMSE:   %.2f", best_rmse)
+    log.info("  Baseline test RMSE:         %.2f", baseline_rmse)
+
+    if best_val >= baseline_val:
+        log.warning(
+            "Best model does NOT beat baseline on validation — not registering. "
             "Check feature engineering or try different hyperparameters."
         )
         return
@@ -841,14 +961,19 @@ def run(
 
     # 5. Summary
     log.info("=" * 60)
-    log.info("RESULTS SUMMARY (Test Year %d)", TEST_YEAR)
+    log.info("RESULTS SUMMARY")
     log.info("=" * 60)
-    log.info("  %-20s %8s %8s %8s %10s", "Model", "RMSE", "MAE", "R²", "Outbreak F1")
-    log.info("  " + "-" * 58)
+    log.info("  %-20s %9s %8s %8s %8s %10s",
+             "Model", f"val{VALIDATE_YEAR}", f"RMSE{TEST_YEAR}", "MAE", "R²", "Outbreak F1")
+    log.info("  " + "-" * 68)
     for r in results:
         m = r["metrics"]
-        log.info("  %-20s %8.2f %8.2f %8.3f %10.3f",
-                 r["name"], m["rmse"], m["mae"], m["r2"], m["outbreak_f1"])
+        log.info("  %-20s %9s %8.2f %8.2f %8.3f %10.3f",
+                 r["name"], _fmt_rmse(m.get("val_rmse")),
+                 m["rmse"], m["mae"], m["r2"], m["outbreak_f1"])
+    log.info("")
+    log.info("  Selection reads the val column only. The test columns are the")
+    log.info("  reported estimate for the already-chosen model, not a leaderboard.")
 
     # 6. Register best model
     register_best_model(results, baseline_rmse, skip_registry)
