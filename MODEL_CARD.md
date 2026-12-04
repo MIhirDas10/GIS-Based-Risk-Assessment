@@ -8,6 +8,44 @@ The model and metrics below describe the existing engineering prototype. They do
 
 These findings are documented, not fixed in this report update. A fresh research evaluation must use issue-date-available inputs, training-only transformations, validation-based selection, explicit horizon labels and an independent test period. The proposed occupancy model is not trained or registered yet. See [`RESEARCH_PLAN.md`](RESEARCH_PLAN.md).
 
+## ⛔ Measurement verdict — 2026-12-04
+
+**Every metric in this card is void.** Not "uncertain", not "optimistic" — the features they were measured on do not contain what their names say. Do not cite, quote or present any number below. They are retained only as a record of what the prototype reported.
+
+Four defects were verified directly against the code and the exported mart. One was fixed; three are superseded by the move to the DGHS panel and will not be repaired in the old pipeline.
+
+**1. The feature mart is sparse, so the lag and rolling features are mislabelled.** *(fatal, not fixed — superseded)*
+
+Week coverage in `data/processed/features_mart.csv`:
+
+| Year | Weeks present | Shape |
+|---|---|---|
+| 2019 | 19 | week 1, then a 34-week hole, then 35–52 |
+| 2020 | 5 | weeks 1–5 only |
+| 2021 | 4 | weeks 5, 50, 51, 52 — a 45-week hole |
+| 2022 | 29 | 1–5, hole, 26–27, hole, 31–52 |
+| 2023 | 35 | 1–34, hole, 52 |
+
+Lags use `LAG(rainfall_mm, 2) OVER (PARTITION BY district_id ORDER BY year, week)`. **`LAG` counts rows, not weeks.** On a series with holes this size it reaches back to whatever row precedes, regardless of calendar distance. `rainfall_lag_2w` is blank in only 16 of 736 rows — two per district, the first two — so nearly every row received a value. At 2021 week 50 the "2-week lag" reaches 2021 week 5: a 45-week gap. `temp_rolling_4w` has zero NULLs; it is four rows, never four weeks.
+
+The 2–4 week rainfall-to-symptom lag is the stated epidemiological rationale for the feature set. These columns do not implement it. Root cause is the source: `data/raw/dengue_cases.csv` holds 597 distinct dates across five years and 8 districts — an outbreak-period scrape, not a continuous series. The effective training set is roughly 28 week-slots, not three years.
+
+**2. `cases_spatial_lag` leaks, and means different things in the two marts.** *(fatal, not fixed — superseded)*
+
+The training mart joins neighbours on `cw_n.year = e.year AND cw_n.week = e.week` — the target week's own neighbouring counts, unavailable at forecast time. The serving mart joins on `e.year - 1`. The model therefore learns a strong contemporaneous signal and is served weak seasonal climatology under the same feature name.
+
+**3. Disease and weather ingestion disagree on the year key.** *(moderate, not fixed — superseded)*
+
+`ingest_disease.py:83` pairs the **calendar** year with the **ISO** week; `ingest_era5.py:406` uses the **ISO** year. They diverge on 13 dates across 2019–2026 (e.g. 2021-01-01 is ISO 2020-W53 but calendar year 2021), so boundary rows either fail to join or join to a week nearly a year away.
+
+**4. `hotspot_rank` is computed over all history, including the test year.** *(moderate, not fixed — superseded)*
+
+`PERCENT_RANK() OVER (ORDER BY AVG(dengue_cases))` runs across the whole of `disease.dengue_cases`, so test-period target information enters a feature used to predict that period.
+
+**Fixed:** winning-model selection read the test year and then reported that same test score. Selection and the promotion gate now read the 2022 validation year; test is read once, after the winner is fixed. See `select_winner()` in `src/models/train.py` and its regression tests.
+
+**Why 1–4 are not being repaired here.** All four are properties of the Kaggle-derived mart, which is being replaced by the DGHS daily panel: 47,125 records, 64 districts, 2024–2025, dense daily coverage with one six-day gap. Fixing calendar-correct lags on a series where 2021 holds four weeks buys nothing. Defect 3 lives in `ingest_disease.py`, which the new pipeline does not use. The fixes land on the new mart instead.
+
 ## Model Details
 
 - **Name:** `dengue_risk_model` (MLflow registry)
@@ -44,6 +82,8 @@ These findings are documented, not fixed in this report update. A fresh research
 - **No random shuffling**, but the temporal split does not protect against the feature/selection concerns above
 
 ## Metrics
+
+> ⛔ **Void — do not cite.** See the measurement verdict above. These were produced from features that do not contain what their names describe (`rainfall_lag_2w` is not a two-week lag; `cases_spatial_lag` leaks the target week). The table is kept as a record of what the prototype reported, not as evidence of forecast skill. The caveats beneath it understate the problem: they describe a modest model, where the correct reading is that the quantity was never measured.
 
 Measured on the held-out **2023** test set (280 weekly observations).
 

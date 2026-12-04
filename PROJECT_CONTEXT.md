@@ -14,6 +14,7 @@
 4. [Data assets — full inventory](#4-data-assets--full-inventory)
 5. [The new dataset (critical — parsed, quality review needed)](#5-the-new-dataset--critical--parsed-not-yet-loaded)
 6. [Model state](#6-model-state)
+6a. [Why the prototype metrics are void](#6a--why-the-prototype-metrics-are-void-verified-2026-12-04)
 7. [What's done / not done](#7-whats-done--not-done)
 8. [Bugs found and fixed (16)](#8-bugs-found-and-fixed-16)
 9. [Research positioning & literature findings](#9-research-positioning--literature-findings)
@@ -46,7 +47,7 @@ District-level dengue outbreak forecasting for Bangladesh. Ingests climate reana
 | Tests | ✅ 118 passing |
 | Lint | ✅ ruff clean |
 | Model | XGBoost v1 in MLflow **Production** |
-| Model quality | ⚠️ R² 0.286, Outbreak F1 0.634 — demo-grade, not decision-grade |
+| Model quality | ⛔ **No valid measurement exists.** Prototype figures void — the features they were measured on are mislabelled (§6a) |
 | Dashboard | ✅ Live, shows current-week (2026-W09) predictions for all 64 districts |
 | Git | ✅ All work committed; `develop` merged to `main` via PR #2 |
 | CI | ✅ Fixed — Python 3.11, real dependencies, lint/test split |
@@ -399,7 +400,7 @@ Static:          population_density, hotspot_rank
 
 ### ⚠️ Honest assessment
 
-**The reported R² 0.286 and Outbreak F1 0.634 are preliminary prototype metrics.** F1 alone does not tell us the fraction of outbreak weeks missed or false-alarmed; report precision, recall, and the confusion matrix separately. These numbers concern contemporaneous case prediction and do not validate occupancy or 1–4-week forecasts.
+⛔ **Void — see §6a.** The reported R² 0.286 and Outbreak F1 0.634 are not weak measurements but absent ones: F1 alone does not tell us the fraction of outbreak weeks missed or false-alarmed; report precision, recall, and the confusion matrix separately. These numbers concern contemporaneous case prediction and do not validate occupancy or 1–4-week forecasts.
 
 **Code-level evaluation concerns:** all-history `hotspot_rank` includes held-out target information; neighboring target-week counts and contemporaneous weather are not automatically available at a forecast issue date; `register_best_model` chooses the winner on test RMSE. Row-based weather lags after the case join can skip calendar gaps. `predict.py` shifts a contemporaneous regressor rather than fitting horizon-specific targets, and feature-noise intervals are not calibrated predictive intervals. Correct these in a new research evaluation before making skill claims. A distinctive target does not excuse weak evidence (§9).
 
@@ -409,6 +410,36 @@ Static:          population_density, hotspot_rank
 - 2020–2021 are COVID-distorted (1,224 and 23,615 cases vs 51,803 in 2019)
 - No mosquito-control, serotype, immunity, or mobility data
 - Single severe-outbreak year (2023) in test
+
+---
+
+## 6a. ⛔ Why the prototype metrics are void (verified 2026-12-04)
+
+Four defects, each confirmed directly against the code and the exported mart. One is fixed; three are superseded by the move to the DGHS panel and will not be repaired in the old pipeline. Full write-up in [`MODEL_CARD.md`](MODEL_CARD.md).
+
+**1. The mart is sparse, so the lag and rolling features are mislabelled.** *(fatal)*
+
+| Year | Weeks present | Shape |
+|---|---|---|
+| 2019 | 19 | week 1, then a 34-week hole, then 35–52 |
+| 2020 | 5 | weeks 1–5 only |
+| 2021 | 4 | weeks 5, 50, 51, 52 — a 45-week hole |
+| 2022 | 29 | 1–5, hole, 26–27, hole, 31–52 |
+| 2023 | 35 | 1–34, hole, 52 |
+
+`LAG(rainfall_mm, 2) OVER (PARTITION BY district_id ORDER BY year, week)` counts **rows, not weeks**. `rainfall_lag_2w` is blank in only 16 of 736 rows (two per district), so nearly every row got a value — at 2021 week 50 the "two-week lag" reaches 2021 week 5, a 45-week gap. `temp_rolling_4w` has zero NULLs: four rows, never four weeks. The 2–4 week rainfall-to-symptom lag is the stated rationale for the whole feature set, and these columns do not implement it.
+
+Root cause is the source. `data/raw/dengue_cases.csv` holds 597 distinct dates across five years and 8 districts — an outbreak-period scrape. The effective training set is ~28 week-slots, not three years.
+
+**2. `cases_spatial_lag` leaks and is defined differently in each mart.** *(fatal)* Training joins neighbours on the target week (`cw_n.year = e.year AND cw_n.week = e.week`); serving joins on `e.year - 1`. The model learns a contemporaneous signal and is served climatology under one name.
+
+**3. Year keys disagree between ingesters.** *(moderate)* `ingest_disease.py:83` pairs the calendar year with the ISO week; `ingest_era5.py:406` uses the ISO year. They diverge on 13 dates across 2019–2026.
+
+**4. `hotspot_rank` spans all history including the test year.** *(moderate)* Target information from the evaluation period enters a predictor of that period.
+
+**Fixed:** model selection read the test year and reported that same score. Selection and the promotion gate now read the 2022 validation year; test is read once, afterwards. See `select_winner()` in `src/models/train.py`.
+
+**Not repairing 1–4.** All four belong to the Kaggle-derived mart, now superseded by the DGHS daily panel (47,125 records, 64 districts, 2024–2025, dense daily). Calendar-correct lags on a year holding four weeks buy nothing, and defect 3 lives in a module the new pipeline does not use. The fixes land on the new mart.
 
 ---
 
@@ -620,7 +651,7 @@ Full detail in [`ROADMAP_AND_BUSINESS.md`](ROADMAP_AND_BUSINESS.md). Summary:
 | Issue | Detail |
 |---|---|
 | **Docker goes down frequently** | Power cuts on this machine. Data survives (named volumes), but the stack needs `docker compose up -d` after each. |
-| **Model not decision-grade** | R² 0.286, F1 0.634. Do not oversell. |
+| **No valid model measurement** | Prototype metrics are void, not merely weak — see §6a. Nothing may be cited until the DGHS mart is built and re-measured. |
 | **`new dataset/` exists only on this machine** | Gitignored (correctly — 26 MB of binaries), so a fresh clone cannot run the extractor or its dry run. **There is no second copy. Back it up.** |
 | **Research evidence incomplete** | Revision priority claim withdrawn; burden forecasting has related prior work. Target quality and leakage-free evaluation precede novelty/performance claims (§9, §14). |
 
