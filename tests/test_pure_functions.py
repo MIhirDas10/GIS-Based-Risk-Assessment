@@ -288,3 +288,114 @@ def test_select_winner_excludes_baseline_from_candidates():
 
     assert selection["best"]["name"] == "xgboost"
     assert selection["improvement_pct"] < 0        # loses to baseline, caller must reject
+
+
+# ---------------------------------------------------------------------------
+# DGHS quality flags — src/ingestion/load_dghs.py::derive_quality_flags
+#
+# The rule under test: preserve what the source reported and attach a flag.
+# Nothing is clipped, zeroed or dropped. A negative inpatient census cannot
+# describe a real ward, but silently correcting it would erase the evidence
+# that DGHS published it, and those rows are themselves a finding.
+# ---------------------------------------------------------------------------
+
+def _record(**overrides):
+    """A DistrictRecord that is internally consistent unless overridden."""
+    import datetime as dt
+
+    from src.ingestion.parse_dghs import DistrictRecord
+
+    fields = {
+        "district": "Dhaka",
+        "as_of_date": dt.date(2025, 7, 1),
+        "facility_rows": 1,
+        "gov_admissions": 5,
+        "private_admissions": 2,
+        "total_admissions": 7,
+        "cumulative_admissions": 100,
+        "deaths_cumulative": 3,
+        "discharged_cumulative": 80,
+        "currently_admitted": 17,     # 100 - 80 - 3, identity holds
+        "discharged_24h": 4,
+    }
+    fields.update(overrides)
+    return DistrictRecord(**fields)
+
+
+def test_quality_flags_clean_record_has_none():
+    from src.ingestion.load_dghs import derive_quality_flags
+
+    assert derive_quality_flags(_record()) == []
+
+
+def test_quality_flags_negative_occupancy():
+    """A negative census is impossible but must survive into the table."""
+    from src.ingestion.load_dghs import derive_quality_flags
+
+    record = _record(currently_admitted=-5)
+    flags = derive_quality_flags(record)
+
+    assert "negative_currently_admitted" in flags
+    assert record.currently_admitted == -5, "the value must not be clipped"
+
+
+def test_quality_flags_null_field():
+    from src.ingestion.load_dghs import derive_quality_flags
+
+    flags = derive_quality_flags(_record(private_admissions=None))
+    assert "null_private_admissions" in flags
+    assert "negative_private_admissions" not in flags
+
+
+def test_quality_flags_stock_identity_mismatch():
+    """occupancy must equal cumulative admissions minus discharges minus deaths."""
+    from src.ingestion.load_dghs import derive_quality_flags
+
+    assert "stock_identity_mismatch" in derive_quality_flags(_record(currently_admitted=99))
+    assert "stock_identity_mismatch" not in derive_quality_flags(_record())
+
+
+def test_quality_flags_stock_identity_skipped_when_incomplete():
+    """A missing term means the identity is untestable, not violated."""
+    from src.ingestion.load_dghs import derive_quality_flags
+
+    flags = derive_quality_flags(_record(deaths_cumulative=None))
+    assert "stock_identity_mismatch" not in flags
+    assert "null_deaths_cumulative" in flags
+
+
+def test_quality_flags_detects_falling_cumulative():
+    """A year-to-date total that drops means the source revised an earlier figure."""
+    from src.ingestion.load_dghs import PriorStocks, derive_quality_flags
+
+    prior = PriorStocks(cumulative_admissions=120, deaths_cumulative=3,
+                        discharged_cumulative=80)
+    flags = derive_quality_flags(_record(cumulative_admissions=100), prior=prior)
+
+    assert "decreased_cumulative_admissions" in flags
+
+
+def test_quality_flags_rising_cumulative_is_normal():
+    from src.ingestion.load_dghs import PriorStocks, derive_quality_flags
+
+    prior = PriorStocks(cumulative_admissions=90, deaths_cumulative=3,
+                        discharged_cumulative=80)
+    flags = derive_quality_flags(_record(), prior=prior)
+
+    assert not any(f.startswith("decreased_") for f in flags)
+
+
+def test_quality_flags_no_prior_means_no_decrease_check():
+    """The first snapshot of a year has nothing to compare against."""
+    from src.ingestion.load_dghs import derive_quality_flags
+
+    flags = derive_quality_flags(_record(cumulative_admissions=1), prior=None)
+    assert not any(f.startswith("decreased_") for f in flags)
+
+
+def test_quality_flags_are_sorted_and_deduplicated():
+    from src.ingestion.load_dghs import derive_quality_flags
+
+    flags = derive_quality_flags(_record(currently_admitted=-1, gov_admissions=None))
+    assert flags == sorted(flags)
+    assert len(flags) == len(set(flags))
