@@ -42,8 +42,6 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
-from openpyxl import load_workbook
-
 from src.ingestion.dghs_districts import DHAKA_CITY, normalize_bangla, resolve_district
 
 BANGLA_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
@@ -332,6 +330,13 @@ def iter_workbook(path: Path) -> Iterator[SheetParse]:
     so that cross-sheet comparisons (cumulative differencing) read forward in
     time without every caller having to remember to sort.
     """
+    # Imported here, not at module scope, so that the pure parsing logic in
+    # this module (parse_count, classify_row, resolve_columns, DistrictRecord)
+    # imports and unit-tests anywhere -- including the airflow container and
+    # CI, where openpyxl is not installed. Reading an actual workbook is the
+    # only thing that needs it, and that is this function.
+    from openpyxl import load_workbook
+
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:
         dated = [
