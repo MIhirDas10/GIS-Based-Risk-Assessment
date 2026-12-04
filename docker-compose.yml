@@ -48,8 +48,18 @@ services:
       POSTGRES_USER: dengue_admin
       POSTGRES_PASSWORD: dengue_pass_2024
       POSTGRES_DB: dengue_db
+    # Host port 5433, not 5432. A native PostgreSQL 18 service
+    # (postgresql-x64-18, H:\postgresql folder) already owns 5432 on this
+    # machine, on both 0.0.0.0 and ::. Docker reports the 5432 binding as
+    # successful, so the failure is silent: host-side scripts connect to the
+    # native server instead of this container and fail password auth against
+    # a database that has never heard of dengue_admin.
+    #
+    # Same situation as MLflow, which moved to 5001 because a node process
+    # held 5000. Containers are unaffected either way -- they reach this
+    # service as postgres:5432 over dengue-net, not through the host mapping.
     ports:
-      - "5432:5432"
+      - "5433:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./init_db.sql:/docker-entrypoint-initdb.d/init_db.sql
